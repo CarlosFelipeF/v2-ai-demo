@@ -43,6 +43,43 @@
   <div><input id="q" data-testid="question" placeholder="Ask about a policy or claim…" autocomplete="off" required>
   <button data-testid="send">Ask</button></div>
 </form>
+<script type="module">
+  // Browser spans with OpenTelemetry JS. Exported to our own /api/otlp route (never straight to Dynatrace),
+  // so the ingest token stays on the server. Pinned versions, published at least two weeks before use.
+  import { WebTracerProvider, BatchSpanProcessor } from 'https://cdn.jsdelivr.net/npm/@opentelemetry/sdk-trace-web@2.12.0/+esm';
+  import { resourceFromAttributes } from 'https://cdn.jsdelivr.net/npm/@opentelemetry/resources@2.12.0/+esm';
+  import { OTLPTraceExporter } from 'https://cdn.jsdelivr.net/npm/@opentelemetry/exporter-trace-otlp-http@0.223.2/+esm';
+  let tracer = null;
+  function getTracer() {
+    if (!tracer) {
+      const exporter = new OTLPTraceExporter({
+        url: new URL('api/otlp/v1/traces', document.baseURI).href,
+        headers: { 'X-Access-Code': sessionStorage.getItem('accessCode') || '' },
+      });
+      const provider = new WebTracerProvider({
+        resource: resourceFromAttributes({ 'service.name': 'claims-browser' }),
+        spanProcessors: [new BatchSpanProcessor(exporter, { scheduledDelayMillis: 2000 })],
+      });
+      tracer = provider.getTracer('claims-web');
+    }
+    return tracer;
+  }
+  // Runs one user action inside a browser span. The traceparent it hands to the request
+  // makes the server's span a child of this span, so the whole click is one trace.
+  window.clickTrace = async (name, run) => {
+    const span = getTracer().startSpan(name, { kind: 2 });  // 2 = CLIENT
+    const ctx = span.spanContext();
+    try {
+      return await run({ traceparent: `00-${ctx.traceId}-${ctx.spanId}-01` });
+    } catch (e) {
+      span.recordException(e);
+      span.setStatus({ code: 2 });  // 2 = ERROR
+      throw e;
+    } finally {
+      span.end();
+    }
+  };
+</script>
 <script>
   const log = document.getElementById('log'), q = document.getElementById('q'), gate = document.getElementById('gate');
   gate.hidden = !!sessionStorage.getItem('accessCode');
@@ -53,7 +90,8 @@
     add('user', question);
     const pending = add('bot', 'Thinking…');
     try {
-      const r = await fetch('api/ask', { method:'POST', headers:{'Content-Type':'application/json','X-Access-Code': sessionStorage.getItem('accessCode') || ''}, body: JSON.stringify({question, session_id: sid}) });
+      const traced = window.clickTrace || ((_name, run) => run({}));  // falls back to untraced if the tracer failed to load
+      const r = await traced('ask.click', ({ traceparent }) => fetch('api/ask', { method:'POST', headers:{'Content-Type':'application/json','X-Access-Code': sessionStorage.getItem('accessCode') || '', ...(traceparent ? { traceparent } : {})}, body: JSON.stringify({question, session_id: sid}) }));
       const j = await r.json();
       if (r.status === 401) { sessionStorage.removeItem('accessCode'); gate.hidden = false; }
       if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : r.statusText);

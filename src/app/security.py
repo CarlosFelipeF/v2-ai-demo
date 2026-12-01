@@ -95,6 +95,72 @@ def add_nonce(html: str, nonce: str) -> str:
     return _SCRIPT_TAG.sub(f'<script nonce="{nonce}"', html)
 
 
+# --------------------------------------------------------------------------- browser trace export
+BROWSER_SPAN_NAMES = frozenset({"ask.click"})
+MAX_BROWSER_SPANS = 20
+_HEX32 = re.compile(r"^[0-9a-f]{32}$")
+_HEX16 = re.compile(r"^[0-9a-f]{16}$")
+
+
+def _list(value: object) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _string_attr(attributes: object, key: str) -> object:
+    for attr in _list(attributes):
+        if isinstance(attr, dict) and attr.get("key") == key:
+            value = attr.get("value")
+            return value.get("stringValue") if isinstance(value, dict) else None
+    return None
+
+
+def is_browser_trace_export(payload: object) -> bool:
+    """Accept only the browser's own spans: one service name, allow-listed span names, valid ids, a small batch."""
+    if not isinstance(payload, dict):
+        return False
+    resource_spans = _list(payload.get("resourceSpans"))
+    if not 1 <= len(resource_spans) <= 5:
+        return False
+    count = 0
+    for rs in resource_spans:
+        if not isinstance(rs, dict):
+            return False
+        if _string_attr((rs.get("resource") or {}).get("attributes") if isinstance(rs.get("resource"), dict) else None,
+                        "service.name") != "claims-browser":
+            return False
+        for ss in _list(rs.get("scopeSpans")):
+            for sp in _list(ss.get("spans") if isinstance(ss, dict) else None):
+                count += 1
+                if count > MAX_BROWSER_SPANS or not isinstance(sp, dict):
+                    return False
+                if sp.get("name") not in BROWSER_SPAN_NAMES:
+                    return False
+                if not _HEX32.match(str(sp.get("traceId", ""))) or not _HEX16.match(str(sp.get("spanId", ""))):
+                    return False
+                if sp.get("parentSpanId") and not _HEX16.match(str(sp["parentSpanId"])):
+                    return False
+    return count > 0
+
+
+def browser_export_to_protobuf(payload: dict) -> bytes:
+    """Convert a validated JSON export to OTLP protobuf. Dynatrace's OTLP endpoint rejects JSON (415)."""
+    import base64
+
+    from google.protobuf.json_format import ParseDict
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+
+    for rs in payload["resourceSpans"]:
+        for ss in rs.get("scopeSpans") or []:
+            for sp in ss.get("spans") or []:
+                # OTLP JSON carries ids as hex; protobuf's JSON mapping wants base64 for bytes fields.
+                for key in ("traceId", "spanId", "parentSpanId"):
+                    if sp.get(key):
+                        sp[key] = base64.b64encode(bytes.fromhex(sp[key])).decode()
+    message = ExportTraceServiceRequest()
+    ParseDict(payload, message, ignore_unknown_fields=True)
+    return message.SerializeToString()
+
+
 class SecurityMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         declared = request.headers.get("content-length")

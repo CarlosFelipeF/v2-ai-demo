@@ -1,13 +1,15 @@
 """Claims assistant web app: serves the chat page and the /api/ask endpoint.
 
 Runs locally with uvicorn and on AWS Lambda via Mangum (same code).
-Trace flow: browser (Dynatrace RUM, W3C traceparent) -> this FastAPI server span
+Trace flow: browser (OpenTelemetry JS, W3C traceparent; its spans come in via /api/otlp/v1/traces)
+-> this FastAPI server span
 -> Strands agent spans -> httpx span to the AI gateway (traceparent injected).
 Security controls live in security.py.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -19,8 +21,9 @@ from . import telemetry
 
 telemetry.setup(os.getenv("OTEL_SERVICE_NAME", "claims-app"))
 
+import httpx2 as httpx  # noqa: E402
 from fastapi import Depends, FastAPI, HTTPException, Request  # noqa: E402
-from fastapi.responses import HTMLResponse, JSONResponse  # noqa: E402
+from fastapi.responses import HTMLResponse, JSONResponse, Response  # noqa: E402
 from opentelemetry import trace  # noqa: E402
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor  # noqa: E402
 from pydantic import BaseModel, ConfigDict, Field, field_validator  # noqa: E402
@@ -107,7 +110,34 @@ async def ask(body: Ask) -> JSONResponse:
     )
 
 
-FastAPIInstrumentor.instrument_app(app, excluded_urls="healthz")
+@app.post("/api/otlp/v1/traces", dependencies=[Depends(security.require_access_code), Depends(security.enforce_rate_limit)])
+async def browser_spans(request: Request) -> Response:
+    """Browser spans go through here, so the Dynatrace token never reaches the page."""
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        raise HTTPException(status_code=415, detail="JSON only.")
+    raw = await request.body()
+    if len(raw) > security.MAX_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="Request too large.")
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid JSON.") from None
+    if not security.is_browser_trace_export(payload):
+        raise HTTPException(status_code=400, detail="Unexpected trace payload.")
+    s = settings.load()
+    if not s.has("dt_ingest_token"):
+        return Response(status_code=204)  # export is disabled for this profile
+    body = security.browser_export_to_protobuf(payload)
+    async with httpx.AsyncClient(timeout=5) as client:
+        r = await client.post(
+            s.dt_otlp_traces_url,
+            content=body,
+            headers={"Authorization": f"Api-Token {s.secret('dt_ingest_token')}", "Content-Type": "application/x-protobuf"},
+        )
+    return Response(status_code=202 if r.status_code < 300 else 502)
+
+
+FastAPIInstrumentor.instrument_app(app, excluded_urls="healthz,api/otlp/v1/traces")
 
 # AWS Lambda entry point
 try:
