@@ -1,9 +1,11 @@
-# secrets — never commit
+# environment-specific + secrets: never commit
 .env
 .env.*
-!.env.example
 *.pem
-samconfig.local.toml
+config/profiles/*.toml
+!config/profiles/example.toml
+samconfig.*.toml
+!samconfig.example.toml
 
 # python / tooling
 .venv/
@@ -19,3 +21,6 @@ __pycache__/
 loadgen/.playwright/
 screenshots/raw/
 .DS_Store
+
+# local-only leak blocklist (names/IDs)
+.gitleaks.private.toml

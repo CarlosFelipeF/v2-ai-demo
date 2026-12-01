@@ -1,0 +1,15 @@
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule: {interval: weekly}
+    groups: {python-minor-patch: {update-types: [minor, patch]}}
+  - package-ecosystem: uv
+    directory: /src/gateway
+    schedule: {interval: weekly}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+  - package-ecosystem: docker
+    directory: /src/gateway
+    schedule: {interval: weekly}

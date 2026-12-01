@@ -1,0 +1,18 @@
+# Copy to config/profiles/<your-profile>.toml (git-ignored), or let
+# `uv run python -m scripts.configure --profile <your-profile>` create it for you.
+# Only NON-secret values here. Tokens and API keys go to your OS keychain via the wizard.
+
+dt_apps_url = "https://<your-tenant-id>.apps.dynatrace.com"
+# dt_env_url = ""            # only for managed / custom domains; normally derived from dt_apps_url
+dt_rum_snippet = ""          # full <script ...></script> tag from your Dynatrace RUM web frontend
+
+arize_space_id = "<your-arize-space-id>"
+arize_project_name = "ai-trace-demo"
+# arize_otlp_endpoint = "https://otlp.arize.com/v1/traces"   # change for another Arize region / on-prem
+
+aws_region = "ap-southeast-2"
+bedrock_model_primary = "apac.amazon.nova-lite-v1:0"
+bedrock_model_fallback = "apac.anthropic.claude-haiku-4-5-20251001-v1:0"
+
+gateway_daily_budget_usd = 1.0
+deployment_env = "local"

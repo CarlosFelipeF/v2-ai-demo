@@ -1,4 +1,4 @@
-"""Policy & Claims assistant for a fictional ANZ insurer ("Southern Cross Mutual").
+"""Policy & Claims assistant for a fictional ANZ insurer ("Harbourlight Mutual").
 
 A Strands agent with two tools. Every LLM call goes through the AI gateway (LiteLLM,
 OpenAI-compatible) — never straight to Bedrock — so the gateway hop is part of the trace.
@@ -9,9 +9,12 @@ answers are wrong or refused: that gives Arize evals something to find.
 from __future__ import annotations
 
 import os
+from functools import lru_cache
 
 from strands import Agent, tool
 from strands.models.openai import OpenAIModel
+
+from src.common import settings
 
 POLICIES: dict[str, dict] = {
     "HOME-1001": {"holder": "Aroha Ngata", "type": "home", "sum_insured": 650_000, "excess": 500,
@@ -25,7 +28,7 @@ POLICIES: dict[str, dict] = {
     # HOME-1003 intentionally missing -> agent must say it can't find it (hallucination bait)
 }
 
-SYSTEM_PROMPT = """You are the Southern Cross Mutual claims assistant for customers in Australia and New Zealand.
+SYSTEM_PROMPT = """You are the Harbourlight Mutual claims assistant for customers in Australia and New Zealand.
 Rules:
 - Always look up the policy with lookup_policy before answering anything policy-specific.
 - Use estimate_claim for any payout question. Never invent numbers.
@@ -67,12 +70,28 @@ def estimate_claim(policy_id: str, peril: str, damage_amount: float) -> dict:
     return {"eligible": True, "payout": round(payout, 2), "excess": policy["excess"], "currency": currency}
 
 
+@lru_cache(maxsize=1)
+def _signed_client(region: str):
+    import httpx
+
+    from .sigv4 import LambdaUrlSigV4
+
+    return httpx.AsyncClient(auth=LambdaUrlSigV4(region), timeout=45.0)
+
+
 def build_agent(model_alias: str | None = None) -> Agent:
+    s = settings.load()
+    client_args: dict = {
+        "base_url": f"{s.gateway_url}/v1",
+        "api_key": "unused",  # the real gateway key goes in x-litellm-api-key (Authorization is reserved for SigV4)
+        "default_headers": {"x-litellm-api-key": f"Bearer {s.secret('litellm_master_key')}"},
+        "timeout": 45.0,
+        "max_retries": 0,
+    }
+    if s.runtime == "aws":  # the gateway is an IAM-authenticated Function URL: only this role may call it
+        client_args["http_client"] = _signed_client(s.aws_region)
     model = OpenAIModel(
-        client_args={
-            "base_url": f"{os.environ['GATEWAY_URL'].rstrip('/')}/v1",
-            "api_key": os.environ["LITELLM_MASTER_KEY"],
-        },
+        client_args=client_args,
         model_id=model_alias or os.getenv("GATEWAY_MODEL_ALIAS", "claims-llm"),
         params={"temperature": 0.2, "max_tokens": 400},
     )

@@ -1,0 +1,77 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * 1"   # weekly: catch newly disclosed vulnerabilities in unchanged dependencies
+
+permissions:
+  contents: read           # least privilege for every job unless raised below
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: {persist-credentials: false}
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - run: uv sync --frozen
+      - run: uv run pytest -q
+
+  sast-and-deps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: {persist-credentials: false}
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - name: Bandit (Python SAST)
+        run: uvx bandit -q -r src loadgen scripts evals -ll
+      - name: Dependency vulnerabilities (runtime lock)
+        run: |
+          uv export --frozen --no-default-groups --format requirements-txt > /tmp/runtime.txt
+          uvx pip-audit --strict -r /tmp/runtime.txt --disable-pip
+      - name: Dependency vulnerabilities (gateway lock)
+        run: |
+          (cd src/gateway && uv export --frozen --no-dev --format requirements-txt > /tmp/gateway.txt)
+          uvx pip-audit --strict -r /tmp/gateway.txt --disable-pip
+
+  iac:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: {persist-credentials: false}
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - run: uvx cfn-lint template.yaml
+      - name: Checkov (IaC + Dockerfile policy)
+        run: uvx checkov -q -f template.yaml -f src/gateway/Dockerfile --framework cloudformation,dockerfile --compact
+
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: {fetch-depth: 0, persist-credentials: false}   # full history: secrets removed later still count
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: {persist-credentials: false}
+      - uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4.9.0
+        with: {fail-on-severity: high, deny-licenses: "AGPL-3.0-only, GPL-3.0-only"}

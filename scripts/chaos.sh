@@ -3,7 +3,7 @@
 set -euo pipefail
 MODE="${1:?off|latency|errors}"; ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 if [[ "${2:-}" == "--aws" ]]; then
-  aws ssm put-parameter --name /v2-ai-demo/chaos --type String --overwrite --value "$MODE" --profile "${AWS_DEPLOY_PROFILE:-v2-ai-demo-deployer}" >/dev/null
+  aws ssm put-parameter --name /ai-trace-demo/chaos --type String --overwrite --value "$MODE" --profile "${AWS_DEPLOY_PROFILE:-ai-trace-demo-deployer}" >/dev/null
 else
   echo "$MODE" >"$ROOT/.chaos"
 fi

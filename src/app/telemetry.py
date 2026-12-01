@@ -18,6 +18,8 @@ import os
 
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+
+from src.common import settings
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
@@ -28,24 +30,24 @@ _provider: TracerProvider | None = None
 
 
 def _dynatrace_exporter() -> OTLPSpanExporter | None:
-    url, token = os.getenv("DT_ENV_URL"), os.getenv("DT_INGEST_TOKEN")
-    if not (url and token):
-        log.warning("Dynatrace export disabled (DT_ENV_URL / DT_INGEST_TOKEN not set)")
+    s = settings.load()
+    if not s.has("dt_ingest_token"):
+        log.warning("Dynatrace export disabled (no dt_ingest_token for profile %s)", s.profile)
         return None
     return OTLPSpanExporter(
-        endpoint=f"{url.rstrip('/')}/api/v2/otlp/v1/traces",
-        headers={"Authorization": f"Api-Token {token}"},
+        endpoint=s.dt_otlp_traces_url,
+        headers={"Authorization": f"Api-Token {s.secret('dt_ingest_token')}"},
     )
 
 
 def _arize_exporter() -> OTLPSpanExporter | None:
-    space, key = os.getenv("ARIZE_SPACE_ID"), os.getenv("ARIZE_API_KEY")
-    if not (space and key):
-        log.warning("Arize export disabled (ARIZE_SPACE_ID / ARIZE_API_KEY not set)")
+    s = settings.load()
+    if not s.has("arize_api_key"):
+        log.warning("Arize export disabled (no arize_api_key for profile %s)", s.profile)
         return None
     return OTLPSpanExporter(
-        endpoint="https://otlp.arize.com/v1/traces",
-        headers={"authorization": key, "arize-space-id": space},
+        endpoint=s.arize_otlp_endpoint,
+        headers={"authorization": s.secret("arize_api_key"), "arize-space-id": s.arize_space_id},
     )
 
 
@@ -61,10 +63,10 @@ def setup(service_name: str) -> TracerProvider:
     resource = Resource.create(
         {
             "service.name": service_name,
-            "service.namespace": "v2-ai-demo",
-            "deployment.environment": os.getenv("DEPLOYMENT_ENV", "local"),
+            "service.namespace": "ai-trace-demo",
+            "deployment.environment": settings.load().deployment_env,
             # Arize routes spans to a project by this resource attribute
-            "openinference.project.name": os.getenv("ARIZE_PROJECT_NAME", "v2-ai-demo"),
+            "openinference.project.name": settings.load().arize_project_name,
         }
     )
     provider = TracerProvider(resource=resource)

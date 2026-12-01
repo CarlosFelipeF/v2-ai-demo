@@ -1,0 +1,28 @@
+# Extends the default gitleaks rules with project-specific guards: no real tenant,
+# space or token may ever be committed. Placeholders (<...>, "example") are allowed.
+title = "ai-trace-demo"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "dynatrace-token"
+description = "Dynatrace API / platform token"
+regex = '''dt0[cs]\d{2}\.[A-Z0-9]{8,}\.[A-Z0-9]{20,}'''
+tags = ["dynatrace", "secret"]
+
+[[rules]]
+id = "dynatrace-tenant-url"
+description = "Real Dynatrace tenant URL (use <your-tenant-id> placeholders; real values belong in git-ignored profiles)"
+regex = '''https?://[a-z]{3}\d{5}[a-z]?\.(?:sprint\.|dev\.)?(?:apps\.|live\.)?dynatrace(?:labs)?\.(?:com|org)'''
+tags = ["dynatrace", "environment"]
+
+[[rules]]
+id = "arize-space-id"
+description = "Arize space / organization ID (base64 of Space:/AccountOrganization:)"
+regex = '''U3BhY2U6[A-Za-z0-9+/=]{6,}|QWNjb3VudE9yZ2FuaXphdGlvbjo[A-Za-z0-9+/=]{6,}'''
+tags = ["arize", "environment"]
+
+[allowlist]
+description = "Ignore local runtime files and the dependency lock"
+paths = ['''uv\.lock''', '''\.venv/''', '''\.run/''', '''\.gitleaks\.toml''']

@@ -19,9 +19,12 @@ import time
 
 import httpx
 
+from src.common import settings
+
 
 def dql(query: str, minutes: int) -> list[dict]:
-    base, token = os.environ["DT_APPS_URL"].rstrip("/"), os.environ["DT_PLATFORM_TOKEN"]
+    cfg = settings.load()
+    base, token = cfg.dt_apps_url, cfg.secret("dt_platform_token")
     h = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     r = httpx.post(f"{base}/platform/storage/query/v1/query:execute", headers=h, timeout=60,
                    json={"query": query, "defaultTimeframeStart": f"now()-{minutes}m", "defaultTimeframeEnd": "now()"})
@@ -73,7 +76,7 @@ def main(minutes: int, send: int, rum: bool) -> int:
         print(("PASS" if n else "FAIL") + f" 3: {n} RUM user sessions")
         ok = ok and bool(n)
 
-    print("\nArize: open the project 'v2-ai-demo' and search for the trace ID above.")
+    print("\nArize: open the project 'ai-trace-demo' and search for the trace ID above.")
     return 0 if ok else 1
 
 

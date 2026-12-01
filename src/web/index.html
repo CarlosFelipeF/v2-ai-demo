@@ -28,8 +28,9 @@
 </style>
 </head>
 <body>
-<header><b>Southern Cross Mutual</b> · Claims Assistant</header>
+<header><b>Harbourlight Mutual</b> · Claims Assistant</header>
 <main>
+  <div class="chips" id="gate" hidden><input id="code" type="password" placeholder="Access code" autocomplete="off" aria-label="Access code"><button type="button" id="savecode">Unlock</button></div>
   <div class="chips">
     <button data-testid="q-storm" data-q="A storm damaged my roof. Policy HOME-1001, damage is $18,500. What will I get?">Storm claim</button>
     <button data-testid="q-flood" data-q="My house flooded. I'm on HOME-1001 and repairs are $40,000. Am I covered?">Flood claim</button>
@@ -43,16 +44,19 @@
   <button data-testid="send">Ask</button></div>
 </form>
 <script>
-  const log = document.getElementById('log'), q = document.getElementById('q');
+  const log = document.getElementById('log'), q = document.getElementById('q'), gate = document.getElementById('gate');
+  gate.hidden = !!sessionStorage.getItem('accessCode');
+  document.getElementById('savecode').onclick = () => { const c = document.getElementById('code').value.trim(); if (c) { sessionStorage.setItem('accessCode', c); gate.hidden = true; } };
   const sid = (crypto.randomUUID && crypto.randomUUID()) || String(Date.now());
   function add(cls, text) { const d = document.createElement('div'); d.className = 'msg ' + cls; d.textContent = text; log.appendChild(d); d.scrollIntoView({behavior:'smooth'}); return d; }
   async function ask(question) {
     add('user', question);
     const pending = add('bot', 'Thinking…');
     try {
-      const r = await fetch('api/ask', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({question, session_id: sid, scenario: window.__SCENARIO || null}) });
+      const r = await fetch('api/ask', { method:'POST', headers:{'Content-Type':'application/json','X-Access-Code': sessionStorage.getItem('accessCode') || ''}, body: JSON.stringify({question, session_id: sid}) });
       const j = await r.json();
-      if (!r.ok) throw new Error(j.detail || r.statusText);
+      if (r.status === 401) { sessionStorage.removeItem('accessCode'); gate.hidden = false; }
+      if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : r.statusText);
       pending.textContent = j.answer;
       const m = document.createElement('div'); m.className = 'meta';
       m.innerHTML = `<span data-testid="trace-id">trace ${j.trace_id}</span><span>${j.latency_ms} ms</span>`;

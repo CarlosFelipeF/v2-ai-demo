@@ -1,0 +1,242 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  End-to-end AI tracing demo (Dynatrace + Arize): browser -> app Lambda -> AI gateway (LiteLLM) -> Bedrock.
+  No tenant, account or secret values live in this template; they come from the SSM profile /ai-trace-demo/<ProfileName>/.
+
+Parameters:
+  ProfileName:
+    Type: String
+    AllowedPattern: "^[a-z0-9][a-z0-9-]{1,30}$"
+    Description: Environment profile (selects the SSM prefix /ai-trace-demo/<ProfileName>/ and names resources).
+  GatewayImageUri:
+    Type: String
+    Description: ECR image URI of the AI gateway (built by CodeBuild, see buildspec.yml).
+  PermissionsBoundaryArn:
+    Type: String
+    Default: ""
+    Description: Optional IAM permissions boundary applied to every role this stack creates.
+  BedrockModelIds:
+    Type: CommaDelimitedList
+    Default: "amazon.nova-lite-v1:0,anthropic.claude-haiku-4-5-20251001-v1:0"
+    Description: Foundation models the gateway may invoke (nothing else).
+  ApiThrottleRate:
+    Type: Number
+    Default: 5
+    Description: Sustained requests/second allowed on the public API (per stage).
+  ApiThrottleBurst:
+    Type: Number
+    Default: 10
+  FunctionConcurrency:
+    Type: Number
+    Default: 5
+    Description: Reserved concurrency per function; hard cap on parallel executions (and cost).
+  LoadgenState:
+    Type: String
+    Default: DISABLED
+    AllowedValues: [ENABLED, DISABLED]
+  LoadgenSchedule:
+    Type: String
+    Default: "rate(5 minutes)"
+
+Conditions:
+  HasBoundary: !Not [!Equals [!Ref PermissionsBoundaryArn, ""]]
+
+Globals:
+  Function:
+    Architectures: [arm64]
+    Timeout: 60
+    MemorySize: 1024
+    Tracing: PassThrough
+    PermissionsBoundary: !If [HasBoundary, !Ref PermissionsBoundaryArn, !Ref AWS::NoValue]
+    Environment:
+      Variables:
+        RUNTIME: aws
+        DEMO_PROFILE: !Ref ProfileName
+        PYTHONDONTWRITEBYTECODE: "1"
+
+Resources:
+  # ----------------------------------------------------------------------------- public API
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: !Ref ApiThrottleBurst
+        ThrottlingRateLimit: !Ref ApiThrottleRate
+      AccessLogSettings:
+        DestinationArn: !GetAtt ApiAccessLogs.Arn
+        Format: '{"ip":"$context.identity.sourceIp","requestId":"$context.requestId","method":"$context.httpMethod","path":"$context.path","status":"$context.status","latencyMs":"$context.responseLatency"}'
+      # No CORS: the page and the API share an origin.
+
+  ApiAccessLogs:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_158
+            comment: "Log groups hold mock demo data and no secrets; default CloudWatch encryption at rest applies. A CMK adds cost and key management for no data-classification benefit."
+    Properties:
+      RetentionInDays: 7
+
+  # ----------------------------------------------------------------------------- app
+  AppFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+      checkov:
+        skip:
+          - id: CKV_AWS_117
+            comment: "Functions must reach Dynatrace, Arize and Bedrock; a VPC would need a NAT gateway (cost) and adds no isolation for mock data."
+          - id: CKV_AWS_116
+            comment: "Synchronous API / scheduled invocations; failures are returned to the caller or retried by the next schedule tick. A DLQ has nothing to capture."
+          - id: CKV_AWS_173
+            comment: "Environment variables contain no secrets (only the profile name); secrets are SecureString parameters in SSM."
+    Properties:
+      FunctionName: !Sub "ai-trace-demo-${ProfileName}-app"
+      CodeUri: .
+      Runtime: python3.13
+      Handler: src.app.main.handler
+      ReservedConcurrentExecutions: !Ref FunctionConcurrency
+      Environment:
+        Variables:
+          OTEL_SERVICE_NAME: claims-app
+          GATEWAY_URL: !Sub "${GatewayFunctionUrl.FunctionUrl}"   # overrides the profile value; deployment-specific
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Sid: ReadOwnProfileOnly
+              Effect: Allow
+              Action: [ssm:GetParametersByPath, ssm:GetParameters, ssm:GetParameter]
+              Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ai-trace-demo/${ProfileName}/*"
+            - Sid: CallOnlyTheGateway
+              Effect: Allow
+              Action: lambda:InvokeFunctionUrl
+              Resource: !GetAtt GatewayFunction.Arn
+              Condition:
+                StringEquals:
+                  lambda:FunctionUrlAuthType: AWS_IAM
+      Events:
+        Root:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Path: /, Method: GET}
+        Ask:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Path: /api/ask, Method: POST}
+        Health:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Path: /healthz, Method: GET}
+
+  AppLogs:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_158
+            comment: "Log groups hold mock demo data and no secrets; default CloudWatch encryption at rest applies. A CMK adds cost and key management for no data-classification benefit."
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/ai-trace-demo-${ProfileName}-app"
+      RetentionInDays: 7
+
+  # ----------------------------------------------------------------------------- AI gateway (private)
+  GatewayFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_117
+            comment: "Functions must reach Dynatrace, Arize and Bedrock; a VPC would need a NAT gateway (cost) and adds no isolation for mock data."
+          - id: CKV_AWS_116
+            comment: "Synchronous API / scheduled invocations; failures are returned to the caller or retried by the next schedule tick. A DLQ has nothing to capture."
+          - id: CKV_AWS_173
+            comment: "Environment variables contain no secrets (only the profile name); secrets are SecureString parameters in SSM."
+    Properties:
+      FunctionName: !Sub "ai-trace-demo-${ProfileName}-gateway"
+      PackageType: Image
+      ImageUri: !Ref GatewayImageUri
+      MemorySize: 2048
+      ReservedConcurrentExecutions: !Ref FunctionConcurrency
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Sid: ReadOwnProfileOnly
+              Effect: Allow
+              Action: [ssm:GetParametersByPath, ssm:GetParameters, ssm:GetParameter]
+              Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ai-trace-demo/${ProfileName}/*"
+            - Sid: InvokeOnlyTheConfiguredModels
+              Effect: Allow
+              Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+              Resource:
+                - !Sub "arn:${AWS::Partition}:bedrock:*::foundation-model/${BedrockModelIds[0]}"
+                - !Sub "arn:${AWS::Partition}:bedrock:*::foundation-model/${BedrockModelIds[1]}"
+                - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*.${BedrockModelIds[0]}"
+                - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*.${BedrockModelIds[1]}"
+      FunctionUrlConfig:
+        AuthType: AWS_IAM            # not reachable from the internet without a SigV4 signature from an allowed role
+        InvokeMode: BUFFERED
+
+  GatewayLogs:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_158
+            comment: "Log groups hold mock demo data and no secrets; default CloudWatch encryption at rest applies. A CMK adds cost and key management for no data-classification benefit."
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/ai-trace-demo-${ProfileName}-gateway"
+      RetentionInDays: 7
+
+  # ----------------------------------------------------------------------------- load generator
+  LoadgenFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+      checkov:
+        skip:
+          - id: CKV_AWS_117
+            comment: "Functions must reach Dynatrace, Arize and Bedrock; a VPC would need a NAT gateway (cost) and adds no isolation for mock data."
+          - id: CKV_AWS_116
+            comment: "Synchronous API / scheduled invocations; failures are returned to the caller or retried by the next schedule tick. A DLQ has nothing to capture."
+          - id: CKV_AWS_173
+            comment: "Environment variables contain no secrets (only the profile name); secrets are SecureString parameters in SSM."
+    Properties:
+      FunctionName: !Sub "ai-trace-demo-${ProfileName}-loadgen"
+      CodeUri: .
+      Runtime: python3.13
+      Handler: loadgen.run.handler
+      Timeout: 120
+      ReservedConcurrentExecutions: 1
+      Environment:
+        Variables:
+          OTEL_SERVICE_NAME: claims-loadgen
+          APP_URL: !Sub "https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}"
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Sid: ReadOwnProfileOnly
+              Effect: Allow
+              Action: [ssm:GetParametersByPath, ssm:GetParameters, ssm:GetParameter]
+              Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ai-trace-demo/${ProfileName}/*"
+      Events:
+        Schedule:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: !Ref LoadgenSchedule
+            State: !Ref LoadgenState   # off by default: telemetry costs money, turn it on deliberately
+            Input: '{"count": 1}'
+
+  LoadgenLogs:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_158
+            comment: "Log groups hold mock demo data and no secrets; default CloudWatch encryption at rest applies. A CMK adds cost and key management for no data-classification benefit."
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/ai-trace-demo-${ProfileName}-loadgen"
+      RetentionInDays: 7
+
+Outputs:
+  AppUrl:
+    Value: !Sub "https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}"
+  GatewayFunctionName:
+    Value: !Ref GatewayFunction

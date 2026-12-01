@@ -20,21 +20,25 @@ BUTTONS = ["q-storm", "q-flood", "q-hail", "q-missing"]
 
 def session(page, url: str) -> None:
     page.goto(url, wait_until="networkidle")
-    for testid in random.sample(BUTTONS, k=2):
+    for testid in random.sample(BUTTONS, k=2):  # nosec B311 - load shaping, not security
         before = page.locator('[data-testid="trace-id"]').count()
         page.click(f'[data-testid="{testid}"]')
         page.wait_for_function(
             f"document.querySelectorAll('[data-testid=\"trace-id\"], .msg.err').length > {before}", timeout=90_000
         )
-        time.sleep(random.uniform(2, 5))
+        time.sleep(random.uniform(2, 5))  # nosec B311 - load shaping, not security
 
 
 def main(sessions: int, pause: float) -> None:
-    url = os.environ.get("APP_URL", "http://127.0.0.1:8080")
+    from src.common import settings
+
+    url = os.environ.get("APP_URL") or settings.load().app_url
+    code = settings.load().secret("demo_access_code")
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         for i in range(sessions):
             ctx = browser.new_context()  # new context = new RUM session
+            ctx.add_init_script(f"sessionStorage.setItem('accessCode', {code!r})")
             try:
                 session(ctx.new_page(), url)
                 print(f"browser session {i + 1}/{sessions} ok", flush=True)

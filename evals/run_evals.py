@@ -1,4 +1,4 @@
-"""LLM-as-judge evals with Arize (replaces dt-evals, per field guidance of 30 Oct 2026).
+"""LLM-as-judge evals with Arize (Arize AX + Phoenix evals library).
 
 1. Export the last N hours of spans for the project from Arize AX.
 2. For each agent run (one per trace), collect question, answer, tool outputs and the
@@ -22,6 +22,8 @@ import pandas as pd
 import yaml
 from arize import ArizeClient
 from phoenix.evals import LLM, create_classifier, evaluate_dataframe
+
+from src.common import settings
 
 EXPECT = {s["id"]: s["expect"] for s in yaml.safe_load(
     (Path(__file__).resolve().parent.parent / "loadgen" / "scenarios.yaml").read_text())["scenarios"]}
@@ -76,8 +78,8 @@ def collect(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def main(hours: float) -> None:
-    space, key = os.environ["ARIZE_SPACE_ID"], os.environ["ARIZE_API_KEY"]
-    project = os.getenv("ARIZE_PROJECT_NAME", "v2-ai-demo")
+    cfg = settings.load()
+    space, key, project = cfg.arize_space_id, cfg.secret("arize_api_key"), cfg.arize_project_name
     client = ArizeClient(api_key=key)
     end = datetime.now(timezone.utc)
     spans = client.spans.export_to_df(space_id=space, project_name=project,
@@ -88,7 +90,7 @@ def main(hours: float) -> None:
         return
 
     judge = LLM(provider="openai", model="judge-llm",
-                base_url=f"{os.environ['GATEWAY_URL'].rstrip('/')}/v1", api_key=os.environ["LITELLM_MASTER_KEY"])
+                base_url=f"{cfg.gateway_url}/v1", api_key=cfg.secret("litellm_master_key"))
     evaluators = [
         create_classifier(name="correctness", prompt_template=CORRECTNESS, llm=judge,
                           choices={"correct": 1.0, "incorrect": 0.0}),

@@ -1,6 +1,5 @@
-# LiteLLM AI gateway — the hop where traces usually break. Here it continues the
-# incoming W3C traceparent (LiteLLM OTel integration) and adds its own span with
-# model, tokens and cost, then calls Bedrock.
+# LiteLLM AI gateway: the hop where traces usually break. It continues the incoming W3C
+# traceparent (LiteLLM OTel integration), adds its own span with model, tokens and cost, then calls Bedrock.
 model_list:
   - model_name: claims-llm                      # what the app asks for
     litellm_params:
@@ -23,10 +22,17 @@ router_settings:
 litellm_settings:
   callbacks: ["otel", "chaos_hook.chaos_instance"]
   drop_params: true
-  # Hard spend cap for the whole gateway (USD). Requests fail once exceeded.
+  # Hard spend cap for the whole gateway (USD/day). Requests fail once exceeded (LLM10: unbounded consumption).
+  # Value mirrors settings.gateway_daily_budget_usd; verified at startup by scripts/verify.py.
   max_budget: 1.0
   budget_duration: 1d
+  request_timeout: 30
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
+  # The key travels in a custom header because the Authorization header is taken by AWS SigV4
+  # when the gateway sits behind an IAM-authenticated Lambda Function URL.
+  litellm_key_header_name: x-litellm-api-key
   disable_spend_logs: true
+  max_request_size_mb: 1
+  max_response_size_mb: 1

@@ -22,6 +22,7 @@ import httpx
 import yaml
 
 from src.app import telemetry
+from src.common import settings
 
 telemetry.setup("claims-loadgen")
 from opentelemetry import trace  # noqa: E402
@@ -34,19 +35,20 @@ MODES = {"normal": 300, "burst": 15, "demo": 60}  # seconds between requests
 def render(s: dict) -> str:
     q = s["question"]
     if "amount" in s:
-        q = q.replace("${amount}", f"${random.choice(s['amount']):,}")
+        q = q.replace("${amount}", f"${random.choice(s['amount']):,}")  # nosec B311 - load shaping, not security
     if "long" in s:
         q = q.replace("${long}", s["long"] * s.get("long_repeat", 50))
     return q
 
 
 def ask_once(client: httpx.Client, base_url: str) -> dict:
-    s = random.choices(SCENARIOS, weights=[x["weight"] for x in SCENARIOS])[0]
+    s = random.choices(SCENARIOS, weights=[x["weight"] for x in SCENARIOS])[0]  # nosec B311 - load shaping, not security
     with tracer.start_as_current_span("loadgen.ask", kind=trace.SpanKind.CLIENT) as span:
         span.set_attribute("app.scenario", s["id"])
         try:
             r = client.post(
                 f"{base_url.rstrip('/')}/api/ask",
+                headers={"X-Access-Code": settings.load().secret("demo_access_code")},
                 json={"question": render(s), "session_id": f"loadgen-{uuid.uuid4().hex[:8]}", "scenario": s["id"]},
                 timeout=60,
             )
@@ -58,7 +60,7 @@ def ask_once(client: httpx.Client, base_url: str) -> dict:
 
 
 def run(count: int | None, mode: str) -> list[dict]:
-    base_url = os.environ.get("APP_URL", "http://127.0.0.1:8080")
+    base_url = os.environ.get("APP_URL") or settings.load().app_url
     results = []
     with httpx.Client() as client:
         i = 0
@@ -69,7 +71,7 @@ def run(count: int | None, mode: str) -> list[dict]:
             telemetry.flush()
             i += 1
             if count is None:
-                time.sleep(MODES[mode] * random.uniform(0.7, 1.3))
+                time.sleep(MODES[mode] * random.uniform(0.7, 1.3))  # nosec B311 - load shaping, not security
     return results
 
 

@@ -6,7 +6,7 @@ Modes (read every few seconds, no restart needed):
   errors   fail CHAOS_ERROR_RATE of calls with HTTP 503 (default 0.6)
 
 Source of the mode:
-  * AWS:   SSM parameter named by CHAOS_SSM_PARAM (e.g. /v2-ai-demo/chaos)
+  * AWS:   SSM parameter named by CHAOS_SSM_PARAM (e.g. /ai-trace-demo/chaos)
   * local: file named by CHAOS_FILE (default ./.chaos at repo root), content = mode
 Calls for the judge model are never disrupted.
 """
@@ -58,7 +58,7 @@ class ChaosHook(CustomLogger):
         mode = self._read_mode()
         if mode == "latency":
             await asyncio.sleep(float(os.getenv("CHAOS_LATENCY_S", "6")))
-        elif mode == "errors" and random.random() < float(os.getenv("CHAOS_ERROR_RATE", "0.6")):
+        elif mode == "errors" and random.random() < float(os.getenv("CHAOS_ERROR_RATE", "0.6")):  # nosec B311 - load shaping, not security
             raise HTTPException(status_code=503, detail="ai-gateway: upstream capacity exceeded (chaos)")
         return data
 
