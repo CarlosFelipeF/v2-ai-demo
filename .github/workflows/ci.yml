@@ -50,8 +50,10 @@ jobs:
         with: {persist-credentials: false}
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - run: uvx cfn-lint template.yaml
-      - name: Checkov (IaC + Dockerfile policy)
-        run: uvx checkov -q -f template.yaml -f src/gateway/Dockerfile --framework cloudformation,dockerfile --compact
+      - name: Checkov (CloudFormation)
+        run: uvx checkov -f template.yaml --framework cloudformation --compact --quiet
+      - name: Checkov (Dockerfile)
+        run: uvx checkov -f src/gateway/Dockerfile --framework dockerfile --compact --quiet
 
   secrets:
     runs-on: ubuntu-latest
