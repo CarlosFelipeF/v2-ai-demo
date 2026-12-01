@@ -23,9 +23,14 @@ def session(page, url: str) -> None:
     for testid in random.sample(BUTTONS, k=2):  # nosec B311 - load shaping, not security
         before = page.locator('[data-testid="trace-id"]').count()
         page.click(f'[data-testid="{testid}"]')
-        page.wait_for_function(
-            f"document.querySelectorAll('[data-testid=\"trace-id\"], .msg.err').length > {before}", timeout=90_000
-        )
+        # Poll with locators, not a string predicate: Playwright runs string predicates through eval,
+        # which the app's CSP (script-src nonce + strict-dynamic) blocks.
+        answers = page.locator('[data-testid="trace-id"], .msg.err')
+        deadline = time.monotonic() + 90
+        while answers.count() <= before:
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"no answer for {testid} within 90 s")
+            time.sleep(0.5)
         time.sleep(random.uniform(2, 5))  # nosec B311 - load shaping, not security
 
 
