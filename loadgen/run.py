@@ -59,7 +59,7 @@ def ask_once(client: httpx.Client, base_url: str) -> dict:
             return {"scenario": s["id"], "status": "error", "error": str(exc)}
 
 
-def run(count: int | None, mode: str) -> list[dict]:
+def run(count: int | None, mode: str, delay: float | None = None) -> list[dict]:
     base_url = os.environ.get("APP_URL") or settings.load().app_url
     results = []
     with httpx.Client() as client:
@@ -70,7 +70,9 @@ def run(count: int | None, mode: str) -> list[dict]:
             print(res, flush=True)
             telemetry.flush()
             i += 1
-            if count is None:
+            if delay is not None:
+                time.sleep(delay)
+            elif count is None:
                 time.sleep(MODES[mode] * random.uniform(0.7, 1.3))  # nosec B311 - load shaping, not security
     return results
 
@@ -84,5 +86,6 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=list(MODES), default="normal")
     ap.add_argument("--once", type=int, help="send N requests and exit")
+    ap.add_argument("--delay", type=float, help="seconds between requests (overrides --mode pacing)")
     a = ap.parse_args()
-    run(a.once, a.mode)
+    run(a.once, a.mode, a.delay)
