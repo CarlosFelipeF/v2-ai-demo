@@ -156,3 +156,13 @@ def test_llm_key_shapes(value, ok):
     from scripts import configure as C
 
     assert (C.bad_secret("llm_api_key", value) is None) == ok
+
+
+def test_gateway_env_enables_delta_genai_metrics(monkeypatch):
+    from src.common.gateway_env import gateway_env
+
+    for k, v in {**FAKE, "DT_INGEST_TOKEN": "x", "LITELLM_MASTER_KEY": "k"}.items():
+        monkeypatch.setenv(k, v)
+    env = gateway_env(S.load("metrics"))
+    assert env["LITELLM_OTEL_INTEGRATION_ENABLE_METRICS"] == "true"
+    assert env["OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"] == "delta"   # Dynatrace drops cumulative histograms

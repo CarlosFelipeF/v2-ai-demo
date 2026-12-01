@@ -34,6 +34,10 @@ def _base_env(s: Settings) -> dict[str, str]:
         "OTEL_HEADERS": f"Authorization=Api-Token {s.secret('dt_ingest_token')}",
         "OTEL_SERVICE_NAME": "ai-gateway",
         "OTEL_ENVIRONMENT_NAME": s.deployment_env,
+        # GenAI metrics (token usage, cost, duration) feed Dynatrace's AI Observability tiles.
+        # Dynatrace's OTLP ingest accepts only DELTA temporality for histograms; cumulative ones are dropped.
+        "LITELLM_OTEL_INTEGRATION_ENABLE_METRICS": "true",
+        "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE": "delta",
         # Reduce attack surface / phone-home: no Swagger/ReDoc, no admin UI, no telemetry
         "NO_DOCS": "True",
         "NO_REDOC": "True",
