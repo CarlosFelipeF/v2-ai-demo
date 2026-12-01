@@ -21,7 +21,7 @@ from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExport
 
 from src.common import settings
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
 log = logging.getLogger(__name__)
@@ -29,12 +29,38 @@ log = logging.getLogger(__name__)
 _provider: TracerProvider | None = None
 
 
+# --- Dynatrace sees each model call ONCE: from the AI gateway --------------------------------------------
+# Both the agent framework and the gateway describe the same LLM call. If both reached Dynatrace's AI
+# Observability, every request, token and dollar would be counted twice. So the Dynatrace copy of the app's
+# spans keeps the agent/tool structure (names, durations, errors, agent and tool names) but drops model,
+# provider, token-usage and message-content attributes. The unmodified spans still go to Arize, whose
+# evaluations need the prompts, outputs and token counts.
+_DT_DROP_PREFIXES = ("gen_ai.usage.", "gen_ai.request.", "gen_ai.response.", "gen_ai.system", "gen_ai.provider",
+                     "gen_ai.input", "gen_ai.output", "gen_ai.prompt", "gen_ai.completion", "gen_ai.cost",
+                     "llm.", "openinference.", "input.", "output.", "message.", "tool.parameters")
+
+
+def _for_dynatrace(span: ReadableSpan) -> ReadableSpan:
+    kept = {k: v for k, v in (span.attributes or {}).items() if not k.startswith(_DT_DROP_PREFIXES)}
+    return ReadableSpan(
+        name=span.name, context=span.context, parent=span.parent, resource=span.resource, attributes=kept,
+        events=tuple(e for e in span.events if not e.name.startswith("gen_ai.")), links=span.links, kind=span.kind,
+        status=span.status, start_time=span.start_time, end_time=span.end_time,
+        instrumentation_scope=span.instrumentation_scope,
+    )
+
+
+class _DynatraceExporter(OTLPSpanExporter):
+    def export(self, spans):  # type: ignore[override]
+        return super().export([_for_dynatrace(s) for s in spans])
+
+
 def _dynatrace_exporter() -> OTLPSpanExporter | None:
     s = settings.load()
     if not s.has("dt_ingest_token"):
         log.warning("Dynatrace export disabled (no dt_ingest_token for profile %s)", s.profile)
         return None
-    return OTLPSpanExporter(
+    return _DynatraceExporter(
         endpoint=s.dt_otlp_traces_url,
         headers={"Authorization": f"Api-Token {s.secret('dt_ingest_token')}"},
     )
