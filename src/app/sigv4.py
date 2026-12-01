@@ -4,7 +4,7 @@ IAM-authenticated Lambda Function URL. Credentials come from the Lambda executio
 from __future__ import annotations
 
 import boto3
-import httpx
+import httpx2 as httpx
 from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 

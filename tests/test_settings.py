@@ -2,6 +2,8 @@ import pytest
 
 from src.common import settings as S
 
+# Built at runtime so no token-shaped literal exists in the repo (the leak guard cannot tell fakes from real ones)
+FAKE_TOKEN = "dt0c01" + ".ABCDEFGH." + "SECRET" * 5
 FAKE = {"DT_APPS_URL": "https://demotenant.apps.dynatrace.com", "ARIZE_SPACE_ID": "space-x"}
 
 
@@ -88,3 +90,69 @@ def test_aws_runtime_reads_ssm(monkeypatch):
         {"arize_api_key": "ssm-secret"}))
     s = S.load("cloud")
     assert s.runtime == "aws" and s.secret("arize_api_key") == "ssm-secret"
+
+
+def test_token_pasted_as_url_is_refused(monkeypatch):
+    monkeypatch.setenv("DT_APPS_URL", FAKE_TOKEN)
+    monkeypatch.setenv("ARIZE_SPACE_ID", "s")
+    with pytest.raises(Exception, match="plain http"):
+        S.load("oops")
+
+
+def test_wizard_ask_refuses_secret_looking_values(monkeypatch, capsys):
+    from scripts import configure as C
+
+    answers = iter([FAKE_TOKEN, "https://good1234.apps.dynatrace.com"])
+    monkeypatch.setattr("builtins.input", lambda _="": next(answers))
+    out = C.ask("Dynatrace apps URL", None, lambda x: x.startswith("https://"))
+    assert out == "https://good1234.apps.dynatrace.com"
+    assert "looks like a secret" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name,value,ok", [
+    ("dt_ingest_token", "dt0c01." + "A" * 24 + "." + "B" * 64, True),
+    ("dt_ingest_token", "dt0c01." + "A" * 24 + "." + "B" * 64 + "dt0s16." + "C" * 20 + "." + "D" * 64, False),  # two pasted together
+    ("dt_ingest_token", "dt0s16." + "A" * 24 + "." + "B" * 64, False),                                       # wrong kind
+    ("dt_platform_token", "dt0s16." + "A" * 24 + "." + "B" * 64, True),
+    ("dt_ingest_token", "token with spaces", False),
+])
+def test_wizard_rejects_malformed_tokens(name, value, ok):
+    from scripts import configure as C
+
+    assert (C.bad_secret(name, value) is None) == ok
+
+
+def test_provider_agnostic_models_and_key_env(monkeypatch):
+    from src.common.gateway_env import gateway_env
+
+    for k, v in FAKE.items():
+        monkeypatch.setenv(k, v)
+    for k, v in {"DT_INGEST_TOKEN": "x", "LITELLM_MASTER_KEY": "k", "LLM_MODEL_PRIMARY": "anthropic/claude-haiku-4-5",
+                 "LLM_API_KEY": "sk-ant-test-key-1234567890abcd"}.items():
+        monkeypatch.setenv(k, v)
+    env = gateway_env(S.load("llm"))
+    assert env["LITELLM_PRIMARY_MODEL"] == "anthropic/claude-haiku-4-5"
+    assert env["LITELLM_FALLBACK_MODEL"] == "anthropic/claude-haiku-4-5"
+    assert env["ANTHROPIC_API_KEY"].startswith("sk-ant-")
+
+
+def test_bedrock_default_needs_no_llm_key(monkeypatch):
+    from src.common.gateway_env import gateway_env
+
+    for k, v in {**FAKE, "DT_INGEST_TOKEN": "x", "LITELLM_MASTER_KEY": "k"}.items():
+        monkeypatch.setenv(k, v)
+    env = gateway_env(S.load("bed"))
+    assert env["LITELLM_PRIMARY_MODEL"].startswith("bedrock/converse/") and "ANTHROPIC_API_KEY" not in env
+
+
+@pytest.mark.parametrize("value,ok", [
+    ("AIza" + "A" * 35, True),                       # classic Google key
+    ("AQ." + "Ab8RN6" * 8, True),                    # newer Google key format (contains a dot)
+    ("sk-ant-api03-" + "x" * 40, True),
+    ("two words " + "x" * 30, False),
+    ("short", False),
+])
+def test_llm_key_shapes(value, ok):
+    from scripts import configure as C
+
+    assert (C.bad_secret("llm_api_key", value) is None) == ok

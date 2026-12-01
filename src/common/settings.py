@@ -31,10 +31,10 @@ PROFILE_DIR = REPO_ROOT / "config" / "profiles"
 CONFIG_KEYS = (
     "dt_apps_url", "dt_env_url", "dt_rum_snippet",
     "arize_space_id", "arize_project_name", "arize_otlp_endpoint",
-    "aws_region", "bedrock_model_primary", "bedrock_model_fallback",
+    "aws_region", "bedrock_model_primary", "bedrock_model_fallback", "llm_model_primary", "llm_model_fallback",
     "gateway_url", "app_url", "deployment_env", "gateway_daily_budget_usd",
 )
-SECRET_KEYS = ("dt_ingest_token", "dt_platform_token", "arize_api_key", "litellm_master_key", "demo_access_code")
+SECRET_KEYS = ("dt_ingest_token", "dt_platform_token", "arize_api_key", "litellm_master_key", "demo_access_code", "llm_api_key")
 
 
 def derive_dt_env_url(apps_url: str) -> str:
@@ -63,6 +63,10 @@ class Settings(BaseModel):
     aws_region: str = "ap-southeast-2"
     bedrock_model_primary: str = "apac.amazon.nova-lite-v1:0"
     bedrock_model_fallback: str = "apac.anthropic.claude-haiku-4-5-20251001-v1:0"
+    # Provider-agnostic: any LiteLLM model string, e.g. "anthropic/claude-haiku-4-5", "openai/gpt-4.1-mini",
+    # "bedrock/converse/<id>". When unset, the Bedrock models above are used.
+    llm_model_primary: str | None = None
+    llm_model_fallback: str | None = None
     gateway_url: str = "http://127.0.0.1:4000"
     app_url: str = "http://127.0.0.1:8080"
     deployment_env: str = "local"
@@ -74,11 +78,22 @@ class Settings(BaseModel):
     arize_api_key: SecretStr | None = None
     litellm_master_key: SecretStr | None = None
     demo_access_code: SecretStr | None = None
+    llm_api_key: SecretStr | None = None   # key for non-Bedrock providers (Bedrock uses AWS credentials)
 
     @field_validator("dt_apps_url", "dt_env_url", "gateway_url", "app_url")
     @classmethod
     def _strip_slash(cls, v: str | None) -> str | None:
+        if v and not re.fullmatch(r"https?://[A-Za-z0-9.:_-]+/?", v):
+            raise ValueError("must be a plain http(s) origin URL (a secret pasted here by mistake is refused)")
         return v.rstrip("/") if v else v
+
+    @property
+    def primary_model(self) -> str:
+        return self.llm_model_primary or f"bedrock/converse/{self.bedrock_model_primary}"
+
+    @property
+    def fallback_model(self) -> str:
+        return self.llm_model_fallback or (self.llm_model_primary and self.primary_model) or f"bedrock/converse/{self.bedrock_model_fallback}"
 
     @property
     def dt_base_url(self) -> str:

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import re
 import secrets as pysecrets
 import sys
 
@@ -26,13 +27,16 @@ SECRET_HELP = {
     "dt_ingest_token": ("Dynatrace ingest token", "Access token with ONLY: openTelemetryTrace.ingest, metrics.ingest, logs.ingest"),
     "dt_platform_token": ("Dynatrace read-only platform token (for scripts/verify.py)",
                           "Platform token with ONLY: storage:spans:read, storage:logs:read, storage:events:read, storage:metrics:read, storage:buckets:read"),
+    "llm_api_key": ("LLM provider API key (Gemini, Anthropic, OpenAI, ...). Press Enter to skip if you use AWS Bedrock",
+                    "Only needed when the LLM model is not a bedrock/... model"),
     "arize_api_key": ("Arize API key", "Space-scoped API key (Arize: Space settings > API keys)"),
 }
 CONFIG_PROMPTS = [
     ("dt_apps_url", "Dynatrace apps URL (https://<tenant>.apps.dynatrace.com)", None),
     ("arize_space_id", "Arize space ID", None),
     ("arize_project_name", "Arize project name", "ai-trace-demo"),
-    ("aws_region", "AWS region", "ap-southeast-2"),
+    ("llm_model_primary", "LLM model, LiteLLM name (e.g. anthropic/claude-haiku-4-5; or bedrock/converse/<id>)", "anthropic/claude-haiku-4-5"),
+    ("aws_region", "AWS region (Bedrock only)", "ap-southeast-2"),
     ("bedrock_model_primary", "Bedrock model (primary)", "apac.amazon.nova-lite-v1:0"),
     ("bedrock_model_fallback", "Bedrock model (fallback)", "apac.anthropic.claude-haiku-4-5-20251001-v1:0"),
     ("gateway_daily_budget_usd", "Gateway daily Bedrock budget cap (USD)", "1.0"),
@@ -55,32 +59,53 @@ def write_profile_file(profile: str, cfg: dict) -> None:
     (S.PROFILE_DIR / f"{profile}.toml").write_text("\n".join(lines) + "\n")
 
 
-def ask(label: str, default: str | None) -> str:
+TOKEN_LOOKING = re.compile(r"dt0[cs]\d{2}\.|sk-[A-Za-z0-9]{16,}|^eyJ[A-Za-z0-9_-]{20,}")
+
+
+def ask(label: str, default: str | None, validator=None) -> str:
+    """Prompt for a NON-secret value. Anything that looks like a credential is refused so a pasted
+    token can never be saved (or echoed) as config."""
     suffix = f" [{default}]" if default else ""
     while True:
         v = input(f"{label}{suffix}: ").strip() or (default or "")
+        if TOKEN_LOOKING.search(v):
+            print("  ! That looks like a secret/token, not a value for this question. It was NOT saved. "
+                  "Secrets are asked for later in hidden prompts. Revoke that token if you pasted a real one.")
+            continue
+        if v and validator and not validator(v):
+            print("  ! Invalid value, try again.")
+            continue
         if v:
             return v
 
 
-def setup(profile: str) -> None:
+def setup(profile: str, secrets_only: bool = False, only: str | None = None) -> None:
     cfg = read_profile_file(profile)
-    print(f"\n== Profile '{profile}': configuration (not secret) ==")
-    for key, label, default in CONFIG_PROMPTS:
-        value = ask(label, str(cfg.get(key, default)) if cfg.get(key, default) is not None else None)
+    if not secrets_only:
+      print(f"\n== Profile '{profile}': configuration (not secret) ==")
+    for key, label, default in ([] if secrets_only else CONFIG_PROMPTS):
+        validator = (lambda x: bool(re.fullmatch(r"https://[a-z0-9.-]+", x))) if key == "dt_apps_url" else None
+        value = ask(label, str(cfg.get(key, default)) if cfg.get(key, default) is not None else None, validator)
         cfg[key] = float(value) if key == "gateway_daily_budget_usd" else value
-    print("Optional: Dynatrace RUM snippet. Paste the full <script ...></script> tag as ONE line, or Enter to skip.")
-    if (snippet := input("RUM snippet: ").strip()):
-        cfg["dt_rum_snippet"] = snippet.replace('"', '\\"')
-    write_profile_file(profile, cfg)
-    print(f"Saved config/profiles/{profile}.toml")
+    if not secrets_only:
+        print("Optional: Dynatrace RUM snippet. Paste the full <script ...></script> tag as ONE line, or Enter to skip.")
+        if (snippet := input("RUM snippet: ").strip()):
+            cfg["dt_rum_snippet"] = snippet.replace('"', '\\"')
+        write_profile_file(profile, cfg)
+        print(f"Saved config/profiles/{profile}.toml")
 
     print(f"\n== Secrets (typed here, hidden, stored in your OS keychain) ==")
     service = f"{S.KEYRING_PREFIX}/{profile}"
     for name, (label, hint) in SECRET_HELP.items():
+        if only and name != only:
+            continue
         existing = keyring.get_password(service, name)
         prompt = f"{label}\n  {hint}\n  {'(Enter to keep ' + mask(existing) + ')' if existing else '(required)'}: "
         value = getpass.getpass(prompt).strip()
+        problem = bad_secret(name, value) if value else None
+        if problem:
+            print(f"  ! Not saved: {problem} Run the wizard again for just this one: --only {name}")
+            continue
         if value:
             keyring.set_password(service, name, value)
         elif not existing and name != "dt_platform_token":
@@ -93,6 +118,32 @@ def setup(profile: str) -> None:
         print("Generated a random demo access code. Show it when you need it: --reveal demo_access_code")
     S.reset_cache()
     print("\nDone. Verify with:  uv run python -m scripts.configure --profile", profile, "--check")
+
+
+DT_TOKEN_SHAPE = re.compile(r"^dt0[cs]\d{2}\.[A-Za-z0-9]{8,32}\.[A-Za-z0-9]{40,100}$")
+
+
+def _kind(value: str) -> str:
+    """Describe what was pasted without revealing it: only the public token-type prefix."""
+    m = re.match(r"^(dt0[cs]\d{2})\.", value)
+    names = {"dt0c01": "a Dynatrace ACCESS token (dt0c01)", "dt0s16": "a Dynatrace PLATFORM token (dt0s16)"}
+    return names.get(m.group(1), f"a Dynatrace token of type {m.group(1)}") if m else "something that does not start with a Dynatrace token prefix"
+
+
+def bad_secret(name: str, value: str) -> str | None:
+    """Catch the classic paste mistakes before anything is stored (never echoes the value)."""
+    if re.search(r"\s", value) and name != "llm_api_key":
+        return "it contains spaces or line breaks (two things pasted together?)."
+    if name == "dt_ingest_token" and not (DT_TOKEN_SHAPE.match(value) and value.startswith("dt0c01.")):
+        return f"a Dynatrace access token looks like dt0c01.<id>.<secret> (about 96 characters); what you pasted is {_kind(value)}, {len(value)} characters."
+    if name == "llm_api_key" and not re.fullmatch(r"[A-Za-z0-9_.\-]{20,300}", value):
+        spaces = len(re.findall(r"\s", value))
+        odd = len(re.findall(r"[^A-Za-z0-9_.\-\s]", value))
+        return (f"an API key is one continuous token (letters, digits, - _ and .). What you pasted is {len(value)} characters, "
+                f"with {spaces} space/line-break characters and {odd} other symbols. Copy only the key itself.")
+    if name == "dt_platform_token" and not (DT_TOKEN_SHAPE.match(value) and value.startswith("dt0s16.")):
+        return f"a Dynatrace platform token looks like dt0s16.<id>.<secret>; what you pasted is {_kind(value)}, {len(value)} characters."
+    return None
 
 
 def show(profile: str) -> None:
@@ -178,6 +229,8 @@ if __name__ == "__main__":
     ap.add_argument("--push-aws", action="store_true")
     ap.add_argument("--aws-profile")
     ap.add_argument("--reveal", metavar="SECRET_NAME")
+    ap.add_argument("--only", metavar="SECRET_NAME", help="ask for just this one secret (hidden prompt)")
+    ap.add_argument("--secrets-only", action="store_true", help="skip the config questions; only ask for secrets (hidden prompts)")
     a = ap.parse_args()
     if a.reveal:
         reveal(a.profile, a.reveal)
@@ -188,4 +241,4 @@ if __name__ == "__main__":
     elif a.push_aws:
         push_aws(a.profile, a.aws_profile)
     else:
-        setup(a.profile)
+        setup(a.profile, a.secrets_only or bool(a.only), a.only)

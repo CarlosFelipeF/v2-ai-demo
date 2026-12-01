@@ -82,6 +82,7 @@ async def ask(body: Ask) -> JSONResponse:
     span.set_attribute("app.traffic", "synthetic" if body.scenario else "user")
 
     started = time.perf_counter()
+    agent = None
     try:
         agent = build_agent()
         result = await agent.invoke_async(body.question)
@@ -92,6 +93,8 @@ async def ask(body: Ask) -> JSONResponse:
         span.record_exception(exc)
         raise HTTPException(status_code=502, detail="The assistant is unavailable right now.") from None
     finally:
+        if (client := getattr(agent, "gateway_client", None)) is not None:
+            await client.close()
         telemetry.flush()
 
     ctx = span.get_span_context()

@@ -9,7 +9,6 @@ answers are wrong or refused: that gives Arize evals something to find.
 from __future__ import annotations
 
 import os
-from functools import lru_cache
 
 from strands import Agent, tool
 from strands.models.openai import OpenAIModel
@@ -70,32 +69,33 @@ def estimate_claim(policy_id: str, peril: str, damage_amount: float) -> dict:
     return {"eligible": True, "payout": round(payout, 2), "excess": policy["excess"], "currency": currency}
 
 
-@lru_cache(maxsize=1)
-def _signed_client(region: str):
-    import httpx
-
-    from .sigv4 import LambdaUrlSigV4
-
-    return httpx.AsyncClient(auth=LambdaUrlSigV4(region), timeout=45.0)
-
-
 def build_agent(model_alias: str | None = None) -> Agent:
+    """One agent (and one gateway client) per request.
+
+    The OpenAI client is created here and passed to Strands as `client=`, which Strands does NOT close,
+    so both model calls of a run (tool call, then final answer) can reuse it. The caller closes it with
+    `await agent.gateway_client.close()` when the request is done.
+    """
+    import openai
+
+    from .gateway_client import make_client
+
     s = settings.load()
-    client_args: dict = {
-        "base_url": f"{s.gateway_url}/v1",
-        "api_key": "unused",  # the real gateway key goes in x-litellm-api-key (Authorization is reserved for SigV4)
-        "default_headers": {"x-litellm-api-key": f"Bearer {s.secret('litellm_master_key')}"},
-        "timeout": 45.0,
-        "max_retries": 0,
-    }
-    if s.runtime == "aws":  # the gateway is an IAM-authenticated Function URL: only this role may call it
-        client_args["http_client"] = _signed_client(s.aws_region)
+    client = openai.AsyncOpenAI(
+        base_url=f"{s.gateway_url}/v1",
+        api_key="unused",  # the real gateway key goes in x-litellm-api-key (Authorization is reserved for SigV4)
+        default_headers={"x-litellm-api-key": f"Bearer {s.secret('litellm_master_key')}"},
+        # Our traced client propagates traceparent. On AWS it also SigV4-signs: only this role may call the gateway.
+        http_client=make_client(s.aws_region, s.runtime == "aws"),
+        max_retries=0,
+        timeout=45.0,
+    )
     model = OpenAIModel(
-        client_args=client_args,
+        client=client,
         model_id=model_alias or os.getenv("GATEWAY_MODEL_ALIAS", "claims-llm"),
         params={"temperature": 0.2, "max_tokens": 400},
     )
-    return Agent(
+    agent = Agent(
         name="claims-assistant",
         model=model,
         system_prompt=SYSTEM_PROMPT,
@@ -103,3 +103,5 @@ def build_agent(model_alias: str | None = None) -> Agent:
         callback_handler=None,
         trace_attributes={"app.use_case": "policy-claims-assistant"},
     )
+    agent.gateway_client = client  # closed by the caller
+    return agent

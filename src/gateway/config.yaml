@@ -4,15 +4,12 @@ model_list:
   - model_name: claims-llm                      # what the app asks for
     litellm_params:
       model: os.environ/LITELLM_PRIMARY_MODEL   # e.g. bedrock/converse/apac.amazon.nova-lite-v1:0
-      aws_region_name: os.environ/AWS_REGION
   - model_name: claims-llm-fallback
     litellm_params:
       model: os.environ/LITELLM_FALLBACK_MODEL
-      aws_region_name: os.environ/AWS_REGION
   - model_name: judge-llm                       # LLM-as-judge for Arize evals
     litellm_params:
       model: os.environ/LITELLM_PRIMARY_MODEL
-      aws_region_name: os.environ/AWS_REGION
 
 router_settings:
   fallbacks: [{"claims-llm": ["claims-llm-fallback"]}]
@@ -34,5 +31,3 @@ general_settings:
   # when the gateway sits behind an IAM-authenticated Lambda Function URL.
   litellm_key_header_name: x-litellm-api-key
   disable_spend_logs: true
-  max_request_size_mb: 1
-  max_response_size_mb: 1
