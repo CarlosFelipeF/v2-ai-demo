@@ -70,3 +70,9 @@ fail), and how you would change the prompt and re-test. Run `uv run python -m ev
 
 ## Fallbacks
 Run the local stack (`scripts/dev.sh up`) if the cloud deployment is down; keep screenshots of each step; keep a short recording.
+
+## Notes on AI cost in Dynatrace
+The AI Observability app's "Overall cost" tile estimates cost from its own model price list, which can be far off for
+models it does not know. The AI gateway measures the real cost of every call and records it on the span
+(`gen_ai.cost.original_cost`). For the demo, use `dynatrace/ai-cost.dql` in a Notebook: it shows calls, tokens and the
+measured cost per model, and it is the number to quote.

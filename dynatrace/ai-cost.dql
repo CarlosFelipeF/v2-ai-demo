@@ -1,0 +1,13 @@
+// AI cost per model, as MEASURED by the AI gateway (LiteLLM) - not an estimate from a price table.
+// Why not the AI Observability "Overall cost" tile? It estimates cost from its own price list and can be far off
+// for models it does not know. The gateway computes the real cost per call and puts it on the span.
+// Run in a Dynatrace Notebook (DQL section). Change the timeframe in from:now()-30m as needed.
+fetch spans, from:now()-30m
+| filter service.name == "ai-gateway" and isNotNull(gen_ai.cost.original_cost)
+| summarize calls = count(),
+            tokens = sum(gen_ai.usage.total_tokens),
+            cost_usd = sum(gen_ai.cost.original_cost),
+            by:{gen_ai.request.model}
+| fieldsAdd cost_usd = round(cost_usd, decimals:5),
+            usd_per_call = round(cost_usd / calls, decimals:6),
+            usd_per_1k_tokens = round(cost_usd / tokens * 1000, decimals:6)
