@@ -46,6 +46,9 @@ policy, the gateway calls the model, and the answer comes back. That ID under th
    To find a trace by ID in a Notebook, use `contains(toString(trace.id), "<first 16 characters>")`; an exact `==`
    match on `trace.id` returned nothing during testing.
 3. **AI observability:** tokens in and out, latency and cost per model; the gateway's daily budget cap.
+   *Click path:* Dynatrace menu -> **AI Observability** -> **Overview** shows agents, LLMs, requests, tokens and cost.
+   The cost tile is an estimate from Dynatrace's own price list. For the number to quote, open the Notebook
+   `dynatrace/ai-cost.dql` (measured cost from the gateway).
 4. **Break it live:** `scripts/chaos.sh latency` (or `errors`), then generate traffic for a minute
    (`uv run python -m loadgen.browser --sessions 3`).
 5. **Problem and root cause:** open the detected problem; the root cause points at the gateway service, not the app or model.
@@ -56,9 +59,13 @@ Copy the trace ID (the page has a "copy trace ID" button). **SAY:** "That showed
 engineer's question is different: was the answer good? Same trace ID, other tool."
 
 ### 5. Evaluation platform: the AI engineer view (15 min)
-Search the trace ID in the project, then: agent graph and tool calls, inputs and outputs, eval labels (correctness,
-grounded), filter to `incorrect` / `hallucinated`, open a bad answer (the unknown-policy and flood cases are designed to
-fail), and how you would change the prompt and re-test. Run `uv run python -m evals.run_evals --hours 6` beforehand.
+*Click path:* open the project's **Traces** view, set the time range (the default 15 minutes can miss a live click; use
+12 hours), open the trace whose root is `POST /api/ask`, then walk the span tree: agent, chat, LLM call and tool calls.
+Search the trace ID in the project if the trace list is long. The filter on `trace_id` reported "not found" during
+testing, so opening the trace from the list is the reliable path.
+Then: inputs and outputs, eval labels (correctness, grounded), filter to `incorrect` / `hallucinated`, open a bad answer
+(the unknown-policy and flood cases are designed to fail), and how you would change the prompt and re-test.
+Run `uv run python -m evals.run_evals --hours 6` beforehand.
 
 ### 6. Wrap-up (8 min)
 - Instrument once with OpenInference and OpenTelemetry; send to both.
