@@ -25,7 +25,7 @@ Any SaaS tenant (`https://<tenant>.apps.dynatrace.com`). Create:
 
 ### 2. Arize AX space
 - Sign up at app.arize.com (free tier is enough), create a **Space**, note its **Space ID**.
-- Create a **space-scoped API key** (Space settings → API keys). Not a user- or organisation-level key.
+- Create an API key in Arize and use the narrowest scope your plan offers. A **space-scoped** key is best. If your plan only offers a **user-level** key (the free tier did for the demo), that key can reach every space your user belongs to. Store it only in the keychain or SSM, and rotate it after the demo.
 - The project (`arize_project_name`) is created on the first trace.
 
 ### 3. AWS account with Bedrock

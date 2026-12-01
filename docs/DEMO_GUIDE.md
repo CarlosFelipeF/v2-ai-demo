@@ -32,15 +32,19 @@ The AI engineer asks: was the answer right, and how do I improve it? Can one tra
 **SAY:** "Gateways are where traces usually break, because the hop drops the trace headers. That's what we'll check."
 
 ### 2. The live click (3 min)
-**ON SCREEN:** the claims assistant. Click **Storm claim**, then ask: "My policy is HOME-1001, hail damaged my fence, $3,000."
-Point at the trace ID under the answer.
-**SAY:** "A customer asks an insurer about a claim. The agent looks up the policy, estimates the payout and answers.
-That ID under the answer is the whole request."
+**ON SCREEN:** the claims assistant. Unlock it with the access code, click **Storm claim**, then ask about HOME-1001
+(or type: "My policy is HOME-1001, hail damaged my fence, $3,000.").
+Point at the trace ID under the answer; the **copy trace ID** button puts it on the clipboard.
+**SAY:** "A customer asks an insurer about a claim. The browser starts the trace on the click, the agent looks up the
+policy, the gateway calls the model, and the answer comes back. That ID under the answer is the whole request."
 
 ### 3. Observability platform: the SRE view (12 min)
-1. **User session:** the browser session and the click that started it.
+1. **User session:** the click that started the trace (the `claims-browser` span, `ask.click`).
 2. **Distributed trace:** open the trace; walk browser -> app -> agent -> AI gateway -> LLM. Same trace ID throughout.
+   The browser span reaches Dynatrace through the app, so the token never reaches the page.
    **SAY:** "The gateway span sits in the middle and nothing broke."
+   To find a trace by ID in a Notebook, use `contains(toString(trace.id), "<first 16 characters>")`; an exact `==`
+   match on `trace.id` returned nothing during testing.
 3. **AI observability:** tokens in and out, latency and cost per model; the gateway's daily budget cap.
 4. **Break it live:** `scripts/chaos.sh latency` (or `errors`), then generate traffic for a minute
    (`uv run python -m loadgen.browser --sessions 3`).
