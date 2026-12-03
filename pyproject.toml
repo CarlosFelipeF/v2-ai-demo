@@ -15,7 +15,7 @@ dependencies = [
     "opentelemetry-sdk>=1.45.2",
     "pydantic>=2.14.4",
     "pyyaml>=6.0.3",
-    "strands-agents[openai]>=1.65.0",
+    "strands-agents[openai]>=1.68.0",
     "uvicorn>=0.54.0",
 ]
 
